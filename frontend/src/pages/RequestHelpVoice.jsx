@@ -28,7 +28,7 @@ const INPUT_MODES = {
 
 function RequestHelp() {
   const navigate = useNavigate();
-  const { t, currentLanguage } = useLanguage();
+  const { t, language: currentLanguage } = useLanguage();
   
   // UI State
   const [loading, setLoading] = useState(false);

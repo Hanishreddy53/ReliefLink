@@ -85,10 +85,19 @@ function MapView() {
   const loadRequests = async () => {
     try {
       // Get ALL requests including completed for map view
-      const params = { per_page: 100, status: 'all' };
+      const params = { per_page: 500, status: 'all' };
       if (selectedType) params.help_type = selectedType;
+      console.log('MapView: Fetching requests with params:', params);
       const data = await getRequests(params);
-      setRequests(data.requests || []);
+      console.log('MapView: API response:', data);
+      // Filter out requests with invalid coordinates
+      const validRequests = (data.requests || []).filter(
+        r => r.latitude && r.longitude && 
+             r.latitude !== 0 && r.longitude !== 0 &&
+             !isNaN(r.latitude) && !isNaN(r.longitude)
+      );
+      console.log(`MapView: ${validRequests.length} requests with valid coordinates out of ${data.requests?.length || 0} total`);
+      setRequests(validRequests);
     } catch (err) {
       console.error('Error loading requests:', err);
     } finally {
@@ -142,6 +151,11 @@ function MapView() {
     <div className="h-[calc(100vh-140px)]">
       {/* Filter Bar */}
       <div className="bg-white p-3 shadow-sm">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-sm text-gray-600 font-medium">
+            📍 {requests.length} {requests.length === 1 ? 'request' : 'requests'} on map
+          </span>
+        </div>
         <div className="flex items-center space-x-2 overflow-x-auto pb-1">
           <FilterButton 
             active={selectedType === ''} 

@@ -38,14 +38,13 @@ except ImportError:
     PYDUB_AVAILABLE = False
     AudioSegment = None
 
-# For translation (using Google Translate via googletrans)
+# For translation (using deep-translator as googletrans replacement)
 try:
-    from googletrans import Translator
+    from deep_translator import GoogleTranslator
     TRANSLATION_AVAILABLE = True
-    _translator = Translator()
 except ImportError:
     TRANSLATION_AVAILABLE = False
-    _translator = None
+    GoogleTranslator = None
 
 
 # ============================================================
@@ -607,10 +606,10 @@ def translate_to_english(
         return result
     
     # Try translation
-    if TRANSLATION_AVAILABLE and _translator:
+    if TRANSLATION_AVAILABLE and GoogleTranslator:
         try:
-            translation = _translator.translate(text, src=source_language, dest='en')
-            translated_text = translation.text
+            translator = GoogleTranslator(source=source_language, target='en')
+            translated_text = translator.translate(text)
             confidence = 0.85
         except Exception:
             # Fallback to original text

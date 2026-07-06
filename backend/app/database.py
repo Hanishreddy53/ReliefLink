@@ -3,7 +3,7 @@ Database configuration for ReliefLink
 Using SQLite for MVP - simple, reliable, no setup required
 """
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
 import os
 

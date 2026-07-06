@@ -1,10 +1,9 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useLanguage } from '../i18n/LanguageContext';
 
 /**
- * AudioRecorder - Records audio using MediaRecorder API
- * More reliable than Web Speech API, works offline
- * Sends audio to backend for processing
+ * AudioRecorder - Uses Web Speech API for real-time transcription
+ * Works in Chrome/Edge without any backend dependencies
  */
 
 const LANGUAGES = {
@@ -15,81 +14,138 @@ const LANGUAGES = {
   bn: { code: 'bn-IN', name: 'বাংলা' },
 };
 
+// Check for Web Speech API support
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
 function AudioRecorder({ onTranscript, language = 'en', disabled = false }) {
   const { t } = useLanguage();
   const [isRecording, setIsRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [transcript, setTranscript] = useState('');
+  const [interimTranscript, setInterimTranscript] = useState('');
   
-  const mediaRecorderRef = useRef(null);
-  const audioChunksRef = useRef([]);
+  const recognitionRef = useRef(null);
   const timerRef = useRef(null);
-  const streamRef = useRef(null);
-  const secondsRef = useRef(0); // Use ref for accurate duration
+  const secondsRef = useRef(0);
+  const transcriptRef = useRef('');
+  const isRecordingRef = useRef(false); // Track recording state for callbacks
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.abort();
+      }
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+      }
+    };
+  }, []);
 
   const startRecording = async () => {
+    if (!SpeechRecognition) {
+      setError('Speech recognition not supported. Please use Chrome or Edge browser.');
+      return;
+    }
+
     setError('');
-    audioChunksRef.current = [];
+    setTranscript('');
+    setInterimTranscript('');
+    transcriptRef.current = '';
     setSeconds(0);
+    secondsRef.current = 0;
 
     try {
-      console.log('🎤 Requesting microphone...');
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          sampleRate: 16000
-        } 
-      });
+      // Request microphone permission first
+      await navigator.mediaDevices.getUserMedia({ audio: true });
       
-      streamRef.current = stream;
-      console.log('✅ Microphone access granted');
-
-      // Try different MIME types
-      let mimeType = 'audio/webm';
-      if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
-        mimeType = 'audio/webm;codecs=opus';
-      } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
-        mimeType = 'audio/mp4';
-      } else if (MediaRecorder.isTypeSupported('audio/ogg')) {
-        mimeType = 'audio/ogg';
-      }
+      const recognition = new SpeechRecognition();
+      recognitionRef.current = recognition;
       
-      console.log('📼 Using MIME type:', mimeType);
+      recognition.lang = LANGUAGES[language]?.code || 'en-US';
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
 
-      const mediaRecorder = new MediaRecorder(stream, { mimeType });
-      mediaRecorderRef.current = mediaRecorder;
+      recognition.onstart = () => {
+        console.log('🎤 Speech recognition started for language:', recognition.lang);
+        isRecordingRef.current = true;
+        setIsRecording(true);
+        
+        // Start timer
+        timerRef.current = setInterval(() => {
+          secondsRef.current += 1;
+          setSeconds(s => s + 1);
+        }, 1000);
+      };
 
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-          console.log('📦 Chunk received:', event.data.size, 'bytes');
+      recognition.onresult = (event) => {
+        let interim = '';
+        let final = '';
+        
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (result.isFinal) {
+            final += result[0].transcript + ' ';
+          } else {
+            interim += result[0].transcript;
+          }
+        }
+        
+        if (final) {
+          transcriptRef.current += final;
+          setTranscript(transcriptRef.current);
+          console.log('📝 Final transcript:', transcriptRef.current);
+        }
+        setInterimTranscript(interim);
+      };
+
+      recognition.onerror = (event) => {
+        console.error('❌ Speech recognition error:', event.error);
+        if (event.error === 'no-speech') {
+          // No speech detected - restart recognition to keep listening
+          console.log('🔄 No speech, restarting...');
+          // Don't set error, recognition will restart in onend
+        } else if (event.error === 'not-allowed') {
+          setError('Microphone access denied. Please allow microphone access.');
+        } else if (event.error === 'aborted') {
+          // User stopped, don't show error
+        } else {
+          // For other errors, don't stop - just log
+          console.log('⚠️ Speech error (continuing):', event.error);
         }
       };
 
-      mediaRecorder.onstop = async () => {
-        console.log('⏹️ Recording stopped, processing...');
-        await processAudio();
+      recognition.onend = () => {
+        console.log('⏹️ Speech recognition ended, isRecordingRef:', isRecordingRef.current);
+        
+        // If still recording (user didn't click stop), restart recognition
+        // This handles cases where recognition stops unexpectedly (common with non-English)
+        if (isRecordingRef.current && recognitionRef.current) {
+          try {
+            console.log('🔄 Restarting speech recognition...');
+            recognition.start();
+            return; // Don't process yet, keep recording
+          } catch (e) {
+            console.log('Cannot restart, processing final result');
+          }
+        }
+        
+        // Stop timer
+        if (timerRef.current) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        setIsRecording(false);
+        
+        // Process the transcript
+        processTranscript();
       };
 
-      mediaRecorder.onerror = (event) => {
-        console.error('❌ MediaRecorder error:', event.error);
-        setError('Recording failed: ' + event.error?.message);
-      };
-
-      // Start recording
-      mediaRecorder.start(1000); // Collect data every second
-      setIsRecording(true);
-      secondsRef.current = 0;
-      console.log('🔴 Recording started');
-
-      // Start timer
-      timerRef.current = setInterval(() => {
-        secondsRef.current += 1;
-        setSeconds(s => s + 1);
-      }, 1000);
-
+      recognition.start();
+      
     } catch (err) {
       console.error('❌ Failed to start:', err);
       setError('Could not access microphone: ' + err.message);
@@ -99,99 +155,92 @@ function AudioRecorder({ onTranscript, language = 'en', disabled = false }) {
   const stopRecording = () => {
     console.log('⏹️ Stop requested');
     
+    // Set recording to false FIRST so onend doesn't restart
+    isRecordingRef.current = false;
+    setIsRecording(false);
+    
     // Stop timer
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-
-    // Stop media recorder
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
+    
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null; // Clear ref to prevent restart
     }
-
-    // Stop all tracks
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
-      streamRef.current = null;
-    }
-
-    setIsRecording(false);
   };
 
-  const processAudio = async () => {
-    if (audioChunksRef.current.length === 0) {
-      console.log('⚠️ No audio recorded');
-      setError('No audio was recorded. Please try again.');
+  const processTranscript = async () => {
+    const finalText = transcriptRef.current.trim();
+    const duration = secondsRef.current;
+    
+    console.log('📤 Final text:', finalText, 'Duration:', duration, 's');
+    
+    if (!finalText && duration > 0) {
+      // Recording happened but no speech detected
+      if (onTranscript) {
+        onTranscript({
+          text: '',
+          duration: duration,
+          language: LANGUAGES[language]?.code || 'en-US',
+          isPlaceholder: true
+        });
+      }
       return;
     }
-
-    setIsProcessing(true);
-    const durationSecs = secondsRef.current;
     
-    try {
-      const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-      console.log('📤 Audio blob size:', audioBlob.size, 'bytes, duration:', durationSecs, 's');
-
-      // Send audio to backend for transcription
-      const formData = new FormData();
-      formData.append('audio_file', audioBlob, 'recording.webm');
-      formData.append('preferred_language', LANGUAGES[language]?.code || 'en-US');
+    if (onTranscript && finalText) {
+      setIsProcessing(true);
       
       try {
-        const response = await fetch('/api/voice/upload', { 
-          method: 'POST', 
-          body: formData 
+        // Try to get AI extraction from backend
+        const response = await fetch('/api/voice/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: finalText,
+            source_language: LANGUAGES[language]?.code?.split('-')[0] || 'en'
+          })
         });
         
         if (response.ok) {
-          const result = await response.json();
-          console.log('✅ Backend response:', result);
+          const extractedData = await response.json();
+          console.log('✅ AI extraction:', extractedData);
           
-          // Backend returns: { success, speech_to_text: { text, ... }, ... }
-          const transcribedText = result.speech_to_text?.text || result.text || '';
-          
-          if (onTranscript && transcribedText) {
-            onTranscript({
-              text: transcribedText,
-              duration: durationSecs,
-              language: result.speech_to_text?.detected_language || result.detected_language || LANGUAGES[language]?.code || 'en-US',
-              confidence: result.speech_to_text?.confidence || result.confidence || 0.8,
-              extractedData: result.extracted_request || null
-            });
-          } else if (onTranscript) {
-            // No text returned, let user type
-            onTranscript({
-              text: '',
-              duration: durationSecs,
-              language: LANGUAGES[language]?.code || 'en-US',
-              isPlaceholder: true
-            });
-          }
-        } else {
-          const errorData = await response.json().catch(() => ({}));
-          console.log('⚠️ Backend error:', response.status, errorData);
-          throw new Error(errorData.error || 'Server returned ' + response.status);
-        }
-      } catch (fetchError) {
-        console.log('⚠️ Backend unavailable, using placeholder:', fetchError.message);
-        // Backend not available - just let user know audio was captured
-        if (onTranscript) {
           onTranscript({
-            text: `[Audio captured: ${durationSecs}s - Type your request below]`,
-            duration: durationSecs,
+            text: finalText,
+            duration: duration,
             language: LANGUAGES[language]?.code || 'en-US',
-            isPlaceholder: true
+            confidence: 0.9,
+            extractedData: extractedData,
+            isPlaceholder: false
+          });
+        } else {
+          // Backend extraction failed, just use raw text
+          onTranscript({
+            text: finalText,
+            duration: duration,
+            language: LANGUAGES[language]?.code || 'en-US',
+            confidence: 0.9,
+            extractedData: null,
+            isPlaceholder: false
           });
         }
+      } catch (err) {
+        console.log('⚠️ Backend unavailable:', err.message);
+        // No backend - use raw text
+        onTranscript({
+          text: finalText,
+          duration: duration,
+          language: LANGUAGES[language]?.code || 'en-US',
+          confidence: 0.9,
+          extractedData: null,
+          isPlaceholder: false
+        });
+      } finally {
+        setIsProcessing(false);
       }
-
-    } catch (err) {
-      console.error('❌ Processing failed:', err);
-      setError('Failed to process audio: ' + err.message);
-    } finally {
-      setIsProcessing(false);
-      audioChunksRef.current = [];
     }
   };
 
@@ -266,6 +315,16 @@ function AudioRecorder({ onTranscript, language = 'en', disabled = false }) {
           </p>
         )}
       </div>
+
+      {/* Live transcript display */}
+      {(transcript || interimTranscript) && isRecording && (
+        <div className="w-full max-w-sm bg-gray-50 rounded-lg p-3 mt-2">
+          <p className="text-sm text-gray-700">
+            {transcript}
+            <span className="text-gray-400 italic">{interimTranscript}</span>
+          </p>
+        </div>
+      )}
 
       {/* Error Message */}
       {error && (

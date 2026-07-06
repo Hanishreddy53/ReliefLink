@@ -68,6 +68,9 @@ function RequestHelp() {
     }
 
     setGettingLocation(true);
+    setError(''); // Clear previous errors
+    
+    // First try with high accuracy, then fallback to low accuracy
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setFormData(prev => ({
@@ -79,20 +82,54 @@ function RequestHelp() {
         setError('');
       },
       (err) => {
-        console.error('Location error:', err);
-        setError(t('locationError') || 'Could not get location. Please enter address manually.');
-        setGettingLocation(false);
+        console.error('High accuracy location error, trying low accuracy:', err);
+        // Fallback to low accuracy
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            setFormData(prev => ({
+              ...prev,
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude,
+            }));
+            setGettingLocation(false);
+            setError('');
+          },
+          (fallbackErr) => {
+            console.error('Location error:', fallbackErr);
+            // Don't show error - just let user enter manually
+            setGettingLocation(false);
+          },
+          { enableHighAccuracy: false, timeout: 15000, maximumAge: 300000 }
+        );
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, timeout: 5000, maximumAge: 60000 }
     );
   };
 
   // Handle voice transcript from VoiceRecorder
-  const handleVoiceTranscript = async ({ text, duration, language }) => {
-    console.log('Voice transcript received:', { text, duration, language });
+  const handleVoiceTranscript = async ({ text, duration, language, isPlaceholder, extractedData }) => {
+    console.log('Voice transcript received:', { text, duration, language, isPlaceholder, extractedData });
     
-    if (!text || text.trim().length < 3) {
-      setProcessingError(t('speechTooShort') || 'Speech too short. Please try again.');
+    // If we got extracted data directly, use it
+    if (extractedData && extractedData.description) {
+      setVoiceTranscript(extractedData.description);
+      setExtractedData(extractedData);
+      setShowAIForm(true);
+      setFormData(prev => ({
+        ...prev,
+        description: extractedData.description,
+        help_type: extractedData.help_type || prev.help_type,
+        urgency: extractedData.urgency || prev.urgency,
+      }));
+      setProcessingError(null);
+      return;
+    }
+    
+    // If no text or placeholder, stay in voice mode - don't auto-switch
+    // User can manually switch to text if they want
+    if (!text || text.trim().length < 2 || isPlaceholder) {
+      // Don't switch mode, don't show error - just let user try again
+      setProcessingError(null);
       return;
     }
     

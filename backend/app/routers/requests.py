@@ -4,7 +4,7 @@ Handles all CRUD operations for disaster help requests
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc
+from sqlalchemy import case, func, desc
 from typing import Optional, List
 from datetime import datetime, timedelta
 
@@ -170,7 +170,7 @@ async def create_request(
         ai_category = ai_result['category']
         db_request.ai_detected_type = ai_category.get('detected_type')
         db_request.ai_confidence = ai_category.get('confidence')
-        db_request.extracted_supplies = ai_category.get('extracted_supplies', [])
+        db_request.extracted_supplies = ai_category.get('supplies', [])
         db_request.category_confirmed = not ai_category.get('needs_confirmation', False)
     
     if ai_result.get('translation'):
@@ -189,7 +189,7 @@ async def create_request(
         ai_flag = ai_result['flag']
         if ai_flag.get('is_flagged'):
             db_request.is_flagged = True
-            db_request.flag_reason = ', '.join(ai_flag.get('reasons', []))
+            db_request.flag_reason = ai_flag.get('reason', '')
             db_request.review_status = 'pending_review'
     
     db.add(db_request)
@@ -228,11 +228,11 @@ async def create_request(
 @router.get("/", response_model=HelpRequestList)
 async def get_requests(
     page: int = Query(1, ge=1),
-    per_page: int = Query(20, ge=1, le=100),
+    per_page: int = Query(20, ge=1, le=500),
     status: Optional[str] = None,
     urgency: Optional[str] = None,
     help_type: Optional[str] = None,
-    sort_by: str = Query("priority", regex="^(priority|time|urgency)$"),
+    sort_by: str = Query("priority", pattern="^(priority|time|urgency)$"),
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     db: Session = Depends(get_db)
@@ -263,7 +263,7 @@ async def get_requests(
     elif sort_by == "urgency":
         # Custom ordering for urgency
         query = query.order_by(
-            func.case(
+            case(
                 (HelpRequest.urgency == 'critical', 1),
                 (HelpRequest.urgency == 'moderate', 2),
                 else_=3
